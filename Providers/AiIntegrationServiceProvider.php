@@ -206,7 +206,7 @@ class AiIntegrationServiceProvider extends ServiceProvider
 
     // Different AI Providers have different ways of passing reponse formats.
     /*public static $response_formats = [
-        
+
     ];*/
 
     // Instructions which are ALWAYS sent to the AI when generating a draft reply,
@@ -328,7 +328,7 @@ class AiIntegrationServiceProvider extends ServiceProvider
             $styles[] = \Module::getPublicPath(AII_MODULE).'/css/module.css';
             return $styles;
         });
-        
+
         // Add module's JS file to the application layout.
         \Eventy::addFilter('javascripts', function($javascripts) {
             $javascripts[] = \Module::getPublicPath(AII_MODULE).'/js/laroute.js';
@@ -352,11 +352,11 @@ class AiIntegrationServiceProvider extends ServiceProvider
 
         // Section settings
         \Eventy::addFilter('settings.section_settings', function($settings, $section) {
-           
+
             if ($section != 'ai-integration') {
                 return $settings;
             }
-           
+
             $settings = self::getSettings();
             $settings['aiintegration.models'] = self::getCachedModels();
 
@@ -451,7 +451,7 @@ class AiIntegrationServiceProvider extends ServiceProvider
             $settings['aiintegration.base_prompt'] = trim($settings['aiintegration.base_prompt'] ?? '');
             $settings['aiintegration.priority_auto_set'] = !empty($settings['aiintegration.priority_auto_set']) ? 1 : 0;
             $settings['aiintegration.priority_workflow'] = !empty($settings['aiintegration.priority_workflow']) ? 1 : 0;
-            
+
             if (!empty($settings['aiintegration.base_url'])) {
                 try {
                     if (!\Helper::sanitizeRemoteUrl('https://'.preg_replace("/https?:\/\//i", '', $settings['aiintegration.base_url']), true)) {
@@ -827,13 +827,32 @@ class AiIntegrationServiceProvider extends ServiceProvider
             return $param;
         }
 
-        // Custom provider pointing to the official OpenAI API.
-        $base_url = self::getSetting('base_url');
-        if ($base_url && strtolower((string)parse_url($base_url, PHP_URL_HOST)) == 'api.openai.com') {
+        $host = strtolower((string)parse_url(self::getSetting('base_url'), PHP_URL_HOST));
+        if ($host === 'api.openai.com') {
+            return 'max_completion_tokens';
+        }
+
+        // Bedrock serves models from multiple vendors. Runtime inference
+        // profile IDs can prefix the model ID with a geography or "global".
+        if (self::getBedrockEndpoint($host)
+            && preg_match('/^(?:[a-z0-9-]+\.)?openai\./i', self::getSetting('model'))) {
             return 'max_completion_tokens';
         }
 
         return 'max_tokens';
+    }
+
+    private static function getBedrockEndpoint($host)
+    {
+        if (preg_match('/^bedrock-mantle\.[a-z0-9-]+\.api\.aws$/D', $host)) {
+            return 'mantle';
+        }
+
+        if (preg_match('/^bedrock-runtime(?:-fips)?\.[a-z0-9-]+\.(?:amazonaws\.com|api\.aws)$/D', $host)) {
+            return 'runtime';
+        }
+
+        return null;
     }
 
     // Max number of tokens in the AI response.
@@ -1117,13 +1136,23 @@ class AiIntegrationServiceProvider extends ServiceProvider
             throw new ApiCallException('API Key is required');
         }
 
+        $bedrock = self::getBedrockEndpoint(strtolower((string)parse_url($base_url, PHP_URL_HOST)));
+        if ($bedrock) {
+            $base_url = rtrim($base_url, '/');
+        }
+
         $url = $base_url.$method;
         $get_models_base_url_fn = null;
-        if ($method == '/models') {
+        if ($method === self::METHOD_MODELS) {
             // Some providers have their own way of retrieving /models.
             $get_models_base_url_fn = self::getProviderConfig('get_models_base_url_fn', $provider);
             if ($get_models_base_url_fn) {
                 $url = $get_models_base_url_fn($base_url, $api_key);
+            } elseif ($bedrock === 'mantle') {
+                // Mantle lists models under /v1 even for /openai/v1 inference.
+                $url = preg_replace('#/openai/v1$#D', '/v1', $base_url).self::METHOD_MODELS;
+            } elseif ($bedrock === 'runtime') {
+                throw new ApiCallException(__('Amazon Bedrock Runtime requires entering the model ID or inference profile ID manually.'));
             }
         }
 
@@ -2028,7 +2057,7 @@ class AiIntegrationServiceProvider extends ServiceProvider
         $messages = $threads
                 // Commented as when not all threads are passed to AI
                 // the summary may be not full.
-                // 
+                //
                 // Take max 12 newest threads.
                 //->slice(-12)
                 ->map(function ($thread) {
@@ -2041,7 +2070,7 @@ class AiIntegrationServiceProvider extends ServiceProvider
                 })
                 ->values()
                 ->toArray();
-        
+
         $context .= "Customer name: " . ($customer ? $customer->getFullName(true, true) : '') . "\n";
         $context .= "Conversation number: ".$conversation->number."\n";
         $context .= "Conversation subject: ".$conversation->subject."\n";
